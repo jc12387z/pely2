@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mouse Controls, Solid Building &amp; Peely Edition</title>
+
+<style>
+body{
+ margin:0;
+ overflow:hidden;
+ background:black;
+ font-family:Arial;
+}
+
+#hud{
+ position:absolute;
+ top:10px;
+ left:10px;
+ color:white;
+ z-index:20;
+ font-size:18px;
+ text-shadow:2px 2px 4px black;
+}
+
+#crosshair{
+ position:absolute;
+ left:50%;
+ top:50%;
+ transform:translate(-50%,-50%);
+ color:white;
+ font-size:32px;
+ z-index:20;
+}
+
+/* Settings Menu Overlay Styling */
+#settingsMenu {
+ display: none;
+ position: absolute;
+ top: 50%;
+ left: 50%;
+ transform: translate(-50%, -50%);
+ width: 350px;
+ background: rgba(20, 20, 20, 0.95);
+ border: 2px solid #555;
+ border-radius: 8px;
+ color: white;
+ padding: 20px;
+ z-index: 30;
+ box-shadow: 0px 0px 15px rgba(0,0,0,0.7);
+}
+
+#settingsMenu h2 {
+ margin-top: 0;
+ text-align: center;
+ font-size: 22px;
+ border-bottom: 1px solid #444;
+ padding-bottom: 10px;
+}
+
+.bind-row {
+ display: flex;
+ justify-content: space-between;
+ align-items: center;
+ margin: 12px 0;
+}
+
+.bind-label {
+ font-size: 14px;
+ text-transform: uppercase;
+ color: #bbb;
+}
+
+.bind-btn {
+ background: #333;
+ border: 1px solid #555;
+ color: #fff;
+ padding: 6px 12px;
+ min-width: 80px;
+ text-align: center;
+ border-radius: 4px;
+ cursor: pointer;
+ font-weight: bold;
+ transition: background 0.2s;
+}
+
+.bind-btn:hover {
+ background: #444;
+ border-color: #00ccff;
+}
+
+.bind-btn.waiting {
+ background: #a33232;
+ border-color: #ff3333;
+ animation: blink 1s infinite;
+}
+
+#closeSettingsBtn {
+ display: block;
+ width: 100%;
+ background: #00ccff;
+ color: black;
+ border: none;
+ padding: 10px;
+ margin-top: 15px;
+ border-radius: 4px;
+ font-weight: bold;
+ cursor: pointer;
+ font-size: 15px;
+}
+
+#closeSettingsBtn:hover {
+ background: #0099cc;
+}
+
+@keyframes blink {
+ 0% { opacity: 1; }
+ 50% { opacity: 0.5; }
+ 100% { opacity: 1; }
+}
+</style>
+</head>
+<body>
+
+<div id="hud">
+<div>Mouse = Look Around (Up/Down/Left/Right)</div>
+<div>Left Click = Shoot / Place Build</div>
+<div>Right Click = Aim / Cancel Build</div>
+<div>Weapon keys: 1, 2, 3</div>
+<div>Crouch key: F</div>
+<div>Jump key: Space</div>
+<div style="margin-top:10px; color:#ffcc00; font-weight:bold;">Building Keys (Solid!):</div>
+<div>Z = Wall | X = Floor | C = Cone | V = Stair</div>
+<div style="margin-top:5px;">Press <strong style="color:#00ccff">P</strong> for Settings Menu</div>
+<div id="active-build-hud" style="color:#00ffcc; font-weight:bold; margin-top:5px;">Weapon Mode Active (Playing as Peely)</div>
+</div>
+
+<div id="crosshair">+</div>
+
+<div id="settingsMenu">
+ <h2>Settings Menu</h2>
+ <div id="bindsContainer"></div>
+ <button id="closeSettingsBtn">Close Menu (P)</button>
+</div>
+
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160/build/three.module.js";
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x7ec0ee);
+
+const camera = new THREE.PerspectiveCamera(
+75,
+window.innerWidth/window.innerHeight,
+0.1,
+1000
+);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth,window.innerHeight);
+
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const light = new THREE.DirectionalLight(0xffffff,1.4);
+light.position.set(30,60,20);
+light.castShadow = true;
+light.shadow.mapSize.width = 2048;
+light.shadow.mapSize.height = 2048;
+light.shadow.camera.near = 0.5;
+light.shadow.camera.far = 150;
+const d = 40;
+light.shadow.camera.left = -d;
+light.shadow.camera.right = d;
+light.shadow.camera.top = d;
+light.shadow.camera.bottom = -d;
+scene.add(light);
+
+scene.add(new THREE.AmbientLight(0xffffff,0.6));
+
+const ground = new THREE.Mesh(
+ new THREE.PlaneGeometry(500,500),
+ new THREE.MeshStandardMaterial({color:0x49a34f, roughness: 1.0})
+);
+ground.rotation.x = -Math.PI/2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// --- BUILDING SYSTEM & COLLISION SETUP ---
+const GRID_SIZE = 4;
+const placedStructures = [];
+
+const placementMaterial = new THREE.MeshStandardMaterial({ color: 0x999999, roughness: 1.0, metalness: 0.0 });
+const previewMaterial = new THREE.MeshBasicMaterial({ color: 0x00ffcc, transparent: true, opacity: 0.4 });
+
+function createStairGeometry(mat) {
+  const stairGroup = new THREE.Group();
+  const steps = 8;
+  const width = GRID_SIZE;
+  const totalHeight = GRID_SIZE;
+  const totalDepth = GRID_SIZE;
+  
+  for (let i = 0; i < steps; i++) {
+    const stepH = totalHeight / steps;
+    const stepD = totalDepth / steps;
+    const currentStepHeight = stepH * (i + 1);
+    
+    const boxGeo = new THREE.BoxGeometry(width, currentStepHeight, stepD);
+    const stepMesh = new THREE.Mesh(boxGeo, mat);
+    
+    // Shift steps progressively backwards along depth to create a rising slope away from origin
+    stepMesh.position.set(
+      0, 
+      currentStepHeight / 2 - totalHeight / 2, 
+      (i * stepD) + (stepD / 2) - totalDepth / 2
+    );
+    stairGroup.add(stepMesh);
+  }
+  return stairGroup;
+}
+
+const buildGeometries = {
+  wall: new THREE.BoxGeometry(GRID_SIZE, GRID_SIZE, 0.25),
+  floor: new THREE.BoxGeometry(GRID_SIZE, 0.25, GRID_SIZE),
+  cone: new THREE.ConeGeometry(GRID_SIZE / Math.sqrt(2), GRID_SIZE, 4),
+  stair: null 
+};
+
+let currentBuildType = null; 
+const previewContainer = new THREE.Group();
+scene.add(previewContainer);
+
+function updatePreviewMesh() {
+  while(previewContainer.children.length > 0) { 
+    previewContainer.remove(previewContainer.children[0]); 
+  }
+  
+  const hudText = document.getElementById("active-build-hud");
+  if (!currentBuildType) {
+    hudText.textContent = "Weapon Mode Active (Playing as Peely)";
+    return;
+  }
+  
+  hudText.textContent = `Build Mode: ${currentBuildType.toUpperCase()}`;
+  
+  let previewMesh;
+  if (currentBuildType === 'stair') {
+    previewMesh = createStairGeometry(previewMaterial);
+    // Rotate the preview group 180 degrees locally so the lowest step naturally faces toward the builder
+    previewMesh.rotation.y = Math.PI;
+  } else if (currentBuildType === 'cone') {
+    previewMesh = new THREE.Mesh(buildGeometries.cone, previewMaterial);
+    previewMesh.rotation.y = Math.PI / 4; 
+  } else {
+    previewMesh = new THREE.Mesh(buildGeometries[currentBuildType], previewMaterial);
+  }
+  
+  previewContainer.add(previewMesh);
+}
+
+// --- CHARACTER GENERATION: PEELY THE BANANA ---
+function createCharacter(){
+ const g = new THREE.Group();
+ 
+ const yellowMat = new THREE.MeshStandardMaterial({ color: 0xffd700, roughness: 0.6, metalness: 0.1, flatShading: true });
+ const brownMat = new THREE.MeshStandardMaterial({ color: 0x5c4033, roughness: 0.8, flatShading: true });
+ const blackMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9, flatShading: true });
+ const gunMetalMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.5 });
+ const woodMat = new THREE.MeshStandardMaterial({ color: 0x663300, roughness: 0.8 });
+
+ const peelyContainer = new THREE.Group();
+
+ const bottomTip = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 0.4), brownMat);
+ bottomTip.position.y = 1.0;
+ bottomTip.castShadow = true;
+ peelyContainer.add(bottomTip);
+
+ const lowerBody = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.5, 1.8, 5), yellowMat);
+ lowerBody.position.y = 1.9;
+ lowerBody.castShadow = true;
+ lowerBody.receiveShadow = true;
+ peelyContainer.add(lowerBody);
+
+ const upperBody = new THREE.Mesh(new THREE.ConeGeometry(0.8, 2.2, 5), yellowMat);
+ upperBody.position.y = 3.9;
+ upperBody.rotation.x = 0.05; 
+ upperBody.castShadow = true;
+ upperBody.receiveShadow = true;
+ peelyContainer.add(upperBody);
+
+ const topTip = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.3, 0.25), brownMat);
+ topTip.position.set(0, 5.0, -0.1);
+ topTip.castShadow = true;
+ peelyContainer.add(topTip);
+
+ const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), blackMat);
+ eyeL.position.set(0.25, 3.8, -0.7);
+ const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), blackMat);
+ eyeR.position.set(-0.25, 3.8, -0.7);
+ peelyContainer.add(eyeL, eyeR);
+
+ const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.06, 0.1), blackMat);
+ mouth.position.set(0, 3.55, -0.72);
+ peelyContainer.add(mouth);
+
+ const leftPeel = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.2, 0.4), yellowMat);
+ leftPeel.position.set(0.85, 3.8, 0);
+ leftPeel.rotation.z = -0.2;
+ const rightPeel = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.2, 0.4), yellowMat);
+ rightPeel.position.set(-0.85, 3.8, 0);
+ rightPeel.rotation.z = 0.2;
+ peelyContainer.add(leftPeel, rightPeel);
+
+ const ar = new THREE.Mesh(new THREE.BoxGeometry(2,0.25,0.25), gunMetalMat);
+ ar.position.set(1.4, 3.2, -0.4);
+ ar.castShadow = true;
+
+ const shotgun = new THREE.Mesh(new THREE.BoxGeometry(2.5,0.35,0.35), woodMat);
+ shotgun.position.set(1.4, 3.2, -0.4);
+ shotgun.visible = false;
+ shotgun.castShadow = true;
+
+ const sniper = new THREE.Mesh(new THREE.BoxGeometry(3,0.2,0.2), gunMetalMat);
+ sniper.position.set(1.5, 3.2, -0.4);
+ sniper.visible = false;
+ sniper.castShadow = true;
+
+ g.add(peelyContainer, ar, shotgun, sniper);
+ 
+ g.peelyContainer = peelyContainer;
+ g.guns = { ar, shotgun, sniper };
+ return g;
+}
+
+const player = createCharacter();
+scene.add(player);
+
+camera.position.set(0,8,12);
+
+let currentWeapon = "ar";
+let aiming = false;
+
+// Camera Look Angles (Yaw = Left/Right, Pitch = Up/Down)
+let cameraPitch = 0; 
+
+// Physics, Crouching & Menu Tracking States
+let isCrouching = false;
+let crouchFactor = 1.0;
+let velocityY = 0;
+const gravity = -0.015;
+let isGrounded = true;
+
+const bullets = [];
+const keys = {};
+
+const keyBinds = {
+ forward: "w",
+ backward: "s",
+ left: "a",
+ right: "d",
+ sprint: "shift",
+ crouch: "f",
+ jump: " ",
+ buildWall: "z",
+ buildFloor: "x",
+ buildCone: "c",
+ buildStair: "v",
+ weapon1: "1",
+ weapon2: "2",
+ weapon3: "3"
+};
+
+let menuOpen = false;
+let activeRebindAction = null;
+
+const settingsMenuUI = document.getElementById("settingsMenu");
+const bindsContainer = document.getElementById("bindsContainer");
+const closeSettingsBtn = document.getElementById("closeSettingsBtn");
+
+function buildBindsMenu() {
+ bindsContainer.innerHTML = "";
+ Object.keys(keyBinds).forEach(action => {
+  const row = document.createElement("div");
+  row.className = "bind-row";
+
+  const label = document.createElement("span");
+  label.className = "bind-label";
+  label.textContent = action.replace(/([A-Z])/g, ' $1'); 
+
+  const btn = document.createElement("button");
+  btn.className = "bind-btn";
+  const currentKey = keyBinds[action];
+  btn.textContent = currentKey === " " ? "SPACE" : currentKey.toUpperCase();
+  
+  btn.addEventListener("click", () => {
+   if (activeRebindAction) return; 
+   activeRebindAction = action;
+   btn.textContent = "...";
+   btn.classList.add("waiting");
+  });
+
+  row.appendChild(label);
+  row.appendChild(btn);
+  bindsContainer.appendChild(row);
+ });
+}
+
+function toggleSettingsMenu() {
+ menuOpen = !menuOpen;
+ if (menuOpen) {
+  document.exitPointerLock();
+  buildBindsMenu();
+  settingsMenuUI.style.display = "block";
+ } else {
+  settingsMenuUI.style.display = "none";
+  activeRebindAction = null;
+  document.body.requestPointerLock();
+ }
+}
+
+closeSettingsBtn.addEventListener("click", toggleSettingsMenu);
+
+document.body.addEventListener("click",()=>{
+ if (menuOpen) return;
+ document.body.requestPointerLock();
+});
+
+document.addEventListener("contextmenu",e=>{
+ e.preventDefault();
+});
+
+document.addEventListener("mousemove",e=>{
+ if(document.pointerLockElement===document.body && !menuOpen){
+  player.rotation.y -= e.movementX * 0.002;
+  cameraPitch -= e.movementY * 0.002;
+  // Adjusted pitch clamp ranges to cleanly manage field-of-view thresholds
+  cameraPitch = Math.max(-Math.PI / 4, Math.min(Math.PI / 3.2, cameraPitch));
+ }
+});
+
+document.addEventListener("mousedown",e=>{
+ if(document.pointerLockElement !== document.body || menuOpen) return;
+
+ if(e.button === 0){
+  if (currentBuildType) {
+    let finalStructure;
+    if (currentBuildType === 'stair') {
+      finalStructure = createStairGeometry(placementMaterial);
+      finalStructure.rotation.y = Math.PI;
+    } else if (currentBuildType === 'cone') {
+      finalStructure = new THREE.Mesh(buildGeometries.cone, placementMaterial);
+      finalStructure.rotation.y = Math.PI / 4;
+    } else {
+      finalStructure = new THREE.Mesh(buildGeometries[currentBuildType], placementMaterial);
+    }
+    
+    finalStructure.position.copy(previewContainer.position);
+    finalStructure.rotation.y += previewContainer.rotation.y;
+    
+    finalStructure.castShadow = true;
+    finalStructure.receiveShadow = true;
+    finalStructure.traverse(child => {
+      if(child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+    
+    scene.add(finalStructure);
+
+    placedStructures.push({
+      mesh: finalStructure,
+      type: currentBuildType,
+      position: finalStructure.position.clone(),
+      rotationY: finalStructure.rotation.y
+    });
+
+  } else {
+    const bullet = new THREE.Mesh(
+     new THREE.SphereGeometry(0.25,16,16),
+     new THREE.MeshStandardMaterial({color:0xffff00, roughness: 0.5})
+    );
+
+    bullet.position.copy(player.position);
+    bullet.position.y = 3.5 * crouchFactor;
+    bullet.castShadow = true;
+
+    const dir = new THREE.Vector3(0, 0, -1);
+    dir.applyAxisAngle(new THREE.Vector3(1, 0, 0), cameraPitch);
+    dir.applyAxisAngle(new THREE.Vector3(0, 1, 0), player.rotation.y);
+    
+    bullet.velocity = dir.multiplyScalar(2.5);
+
+    bullets.push(bullet);
+    scene.add(bullet);
+  }
+ }
+
+ if(e.button === 2){
+  if (currentBuildType) {
+    currentBuildType = null;
+    updatePreviewMesh();
+  } else {
+    aiming = true;
+  }
+ }
+});
+
+document.addEventListener("mouseup",e=>{
+ if(e.button === 2){
+  aiming = false;
+ }
+});
+
+document.addEventListener("keydown",e=>{
+ const pressedKey = e.key.toLowerCase();
+
+ if (activeRebindAction) {
+  e.preventDefault();
+  keyBinds[activeRebindAction] = e.key === " " ? " " : pressedKey;
+  activeRebindAction = null;
+  buildBindsMenu();
+  return;
+ }
+
+ if (pressedKey === "p") {
+  e.preventDefault();
+  toggleSettingsMenu();
+  return;
+ }
+
+ if (e.key === " ") {
+  keys["space"] = true;
+ } else {
+  keys[pressedKey] = true;
+ }
+
+ if(pressedKey === keyBinds.weapon1 || pressedKey === keyBinds.weapon2 || pressedKey === keyBinds.weapon3) {
+  currentBuildType = null; 
+  updatePreviewMesh();
+  if(pressedKey === keyBinds.weapon1) switchWeapon("ar");
+  if(pressedKey === keyBinds.weapon2) switchWeapon("shotgun");
+  if(pressedKey === keyBinds.weapon3) switchWeapon("sniper");
+ }
+
+ if(pressedKey === keyBinds.buildWall)  { currentBuildType = "wall";  updatePreviewMesh(); }
+ if(pressedKey === keyBinds.buildFloor) { currentBuildType = "floor"; updatePreviewMesh(); }
+ if(pressedKey === keyBinds.buildCone)  { currentBuildType = "cone";  updatePreviewMesh(); }
+ if(pressedKey === keyBinds.buildStair) { currentBuildType = "stair"; updatePreviewMesh(); }
+ 
+ if(pressedKey === keyBinds.crouch) {
+  isCrouching = !isCrouching;
+ }
+});
+
+document.addEventListener("keyup",e=>{
+ const releasedKey = e.key.toLowerCase();
+ if (e.key === " ") {
+  keys["space"] = false;
+ } else {
+  keys[releasedKey] = false;
+ }
+});
+
+function switchWeapon(type){
+ currentWeapon = type;
+ player.guns.ar.visible = (!currentBuildType && type === "ar");
+ player.guns.shotgun.visible = (!currentBuildType && type === "shotgun");
+ player.guns.sniper.visible = (!currentBuildType && type === "sniper");
+}
+
+// --- COLLISION ENGINE ---
+function checkCollision(targetPos) {
+  const playerRadius = 0.9; 
+  const playerHeight = 4.5 * crouchFactor; 
+
+  for (const block of placedStructures) {
+    const dx = targetPos.x - block.position.x;
+    const dz = targetPos.z - block.position.z;
+    
+    const cos = Math.cos(-block.rotationY);
+    const sin = Math.sin(-block.rotationY);
+    const rx = dx * cos - dz * sin;
+    const rz = dx * sin + dz * cos;
+
+    let hx = GRID_SIZE / 2;
+    let hz = GRID_SIZE / 2;
+    let bottomY = block.position.y - GRID_SIZE / 2;
+    let topY = block.position.y + GRID_SIZE / 2;
+
+    if (block.type === 'wall') hz = 0.25;
+    if (block.type === 'floor') {
+      bottomY = block.position.y - 0.125;
+      topY = block.position.y + 0.125;
+    }
+    if (block.type === 'stair') {
+      const rawRatio = (rz + (GRID_SIZE / 2)) / GRID_SIZE;
+      const progressRatio = Math.max(0, Math.min(1, rawRatio));
+      
+      topY = (block.position.y - GRID_SIZE / 2) + (progressRatio * GRID_SIZE);
+      bottomY = block.position.y - GRID_SIZE / 2;
+    }
+
+    const withinX = Math.abs(rx) < (hx + playerRadius);
+    const withinZ = Math.abs(rz) < (hz + playerRadius);
+    const withinY = (targetPos.y < topY) && ((targetPos.y + playerHeight) > bottomY);
+
+    if (withinX && withinZ && withinY) {
+      if (block.type === 'floor' || block.type === 'stair' || block.type === 'cone') {
+        if (targetPos.y >= topY - 1.2) {
+          continue; 
+        }
+      }
+      return true; 
+    }
+  }
+  return false;
+}
+
+function move(){
+ const targetCrouch = isCrouching ? 0.5 : 1.0;
+ crouchFactor += (targetCrouch - crouchFactor) * 0.2;
+
+ player.peelyContainer.scale.y = crouchFactor;
+ 
+ for (let gunKey in player.guns) {
+   player.guns[gunKey].position.y = 3.2 * crouchFactor;
+   player.guns[gunKey].rotation.x = cameraPitch;
+ }
+
+ const jumpKeyNormalized = keyBinds.jump === " " ? "space" : keyBinds.jump;
+ if (keys[jumpKeyNormalized] && isGrounded && !isCrouching) {
+  velocityY = 0.35;
+  isGrounded = false;
+ }
+
+ if (!isGrounded) {
+  velocityY += gravity;
+  const testHeightPos = player.position.clone();
+  testHeightPos.y += velocityY;
+
+  let hitStructureTop = false;
+  for (const block of placedStructures) {
+    const dx = testHeightPos.x - block.position.x;
+    const dz = testHeightPos.z - block.position.z;
+    const cos = Math.cos(-block.rotationY);
+    const sin = Math.sin(-block.rotationY);
+    const rx = dx * cos - dz * sin;
+    const rz = dx * sin + dz * cos;
+    
+    let blockTop = block.position.y + (block.type === 'floor' ? 0.125 : GRID_SIZE / 2);
+    
+    if (block.type === 'stair') {
+      const rawRatio = (rz + (GRID_SIZE / 2)) / GRID_SIZE;
+      const progressRatio = Math.max(0, Math.min(1, rawRatio));
+      blockTop = (block.position.y - GRID_SIZE / 2) + (progressRatio * GRID_SIZE);
+    }
+
+    if (Math.abs(rx) < (GRID_SIZE/2 + 0.5) && Math.abs(rz) < (GRID_SIZE/2 + 0.5)) {
+      if (player.position.y >= blockTop - 0.4 && testHeightPos.y <= blockTop) {
+        player.position.y = blockTop;
+        velocityY = 0;
+        isGrounded = true;
+        hitStructureTop = true;
+        break;
+      }
+    }
+  }
+
+  if (!hitStructureTop) {
+    player.position.y = testHeightPos.y;
+    if (player.position.y <= 0) {
+     player.position.y = 0;
+     velocityY = 0;
+     isGrounded = true;
+    }
+  }
+ } else {
+  let resting = false;
+  for (const block of placedStructures) {
+    const dx = player.position.x - block.position.x;
+    const dz = player.position.z - block.position.z;
+    const cos = Math.cos(-block.rotationY);
+    const sin = Math.sin(-block.rotationY);
+    const rx = dx * cos - dz * sin;
+    const rz = dx * sin + dz * cos;
+
+    let blockTop = block.position.y + (block.type === 'floor' ? 0.125 : GRID_SIZE / 2);
+    if (block.type === 'stair') {
+      const rawRatio = (rz + (GRID_SIZE / 2)) / GRID_SIZE;
+      const progressRatio = Math.max(0, Math.min(1, rawRatio));
+      blockTop = (block.position.y - GRID_SIZE / 2) + (progressRatio * GRID_SIZE);
+    }
+
+    if (Math.abs(rx) < (GRID_SIZE/2 + 0.5) && Math.abs(rz) < (GRID_SIZE/2 + 0.5)) {
+      if (Math.abs(player.position.y - blockTop) < 0.2) {
+        player.position.y = blockTop; 
+        resting = true;
+      }
+    }
+  }
+  if (!resting && player.position.y > 0) {
+    isGrounded = false;
+  }
+ }
+
+ let speedModifier = isCrouching ? 0.5 : 1.0;
+ const speed = (keys[keyBinds.sprint] ? 1 : 0.45) * speedModifier;
+
+ const forward = new THREE.Vector3(Math.sin(player.rotation.y), 0, Math.cos(player.rotation.y));
+ const right = new THREE.Vector3(Math.cos(player.rotation.y), 0, -Math.sin(player.rotation.y));
+
+ let moveVector = new THREE.Vector3(0, 0, 0);
+
+ if(keys[keyBinds.forward])  moveVector.add(forward.clone().multiplyScalar(-speed));
+ if(keys[keyBinds.backward]) moveVector.add(forward.clone().multiplyScalar(speed));
+ if(keys[keyBinds.left])     moveVector.add(right.clone().multiplyScalar(-speed));
+ if(keys[keyBinds.right])    moveVector.add(right.clone().multiplyScalar(speed));
+
+ if (moveVector.lengthSq() > 0) {
+   const testPosX = player.position.clone();
+   testPosX.x += moveVector.x;
+   
+   if (!checkCollision(testPosX)) {
+     player.position.x = testPosX.x;
+   } else {
+     const stepUpTestX = testPosX.clone();
+     stepUpTestX.y += 1.2;
+     if (!checkCollision(stepUpTestX)) {
+       player.position.x = testPosX.x;
+       isGrounded = false; 
+     }
+   }
+   
+   const testPosZ = player.position.clone();
+   testPosZ.z += moveVector.z;
+   if (!checkCollision(testPosZ)) {
+     player.position.z = testPosZ.z;
+   } else {
+     const stepUpTestZ = testPosZ.clone();
+     stepUpTestZ.y += 1.2;
+     if (!checkCollision(stepUpTestZ)) {
+       player.position.z = testPosZ.z;
+       isGrounded = false;
+     }
+   }
+ }
+
+ if(currentBuildType) {
+   player.guns.ar.visible = false;
+   player.guns.shotgun.visible = false;
+   player.guns.sniper.visible = false;
+ } else {
+   player.guns.ar.visible = (currentWeapon === "ar");
+   player.guns.shotgun.visible = (currentWeapon === "shotgun");
+   player.guns.sniper.visible = (currentWeapon === "sniper");
+   player.guns[currentWeapon].rotation.y = -player.rotation.y;
+ }
+
+ if (currentBuildType) {
+   const buildFrontDistance = 5;
+   const targetWorldPos = player.position.clone().add(
+     new THREE.Vector3(0, 0, -buildFrontDistance)
+       .applyAxisAngle(new THREE.Vector3(1, 0, 0), cameraPitch)
+       .applyAxisAngle(new THREE.Vector3(0, 1, 0), player.rotation.y)
+   );
+
+   const gridX = Math.round(targetWorldPos.x / GRID_SIZE) * GRID_SIZE;
+   const gridZ = Math.round(targetWorldPos.z / GRID_SIZE) * GRID_SIZE;
+   
+   let gridY = Math.round(targetWorldPos.y / GRID_SIZE) * GRID_SIZE + (GRID_SIZE / 2);
+   if (currentBuildType === 'floor') {
+     gridY = Math.round(targetWorldPos.y / GRID_SIZE) * GRID_SIZE; 
+   }
+
+   if (gridY < (currentBuildType === 'floor' ? 0 : GRID_SIZE / 2)) {
+     gridY = currentBuildType === 'floor' ? 0 : GRID_SIZE / 2;
+   }
+
+   previewContainer.position.set(gridX, gridY, gridZ);
+   
+   const angleSnapped = Math.round(player.rotation.y / (Math.PI / 2)) * (Math.PI / 2);
+   previewContainer.rotation.y = angleSnapped;
+   previewContainer.visible = true;
+ } else {
+   previewContainer.visible = false;
+ }
+
+ // --- OVER-THE-SHOULDER CAM MATRIX SPHERICAL ORIENTATION MATH ---
+ let baseCamDist = aiming ? 4.5 : 9.5;
+ let baseCamHeight = (aiming ? 3.5 : 6.8) * crouchFactor;
+ let sideOffsetAmount = aiming ? 1.6 : 2.2; 
+
+ const localCamOffset = new THREE.Vector3(
+   sideOffsetAmount, 
+   baseCamHeight * Math.cos(cameraPitch) + baseCamDist * Math.sin(cameraPitch),
+   baseCamDist * Math.cos(cameraPitch) - baseCamHeight * Math.sin(cameraPitch)
+ );
+ 
+ const camOffset = localCamOffset.clone().applyAxisAngle(new THREE.Vector3(0,1,0), player.rotation.y);
+ camera.position.copy(player.position).add(camOffset);
+
+ // CLAMP CAMERA HEIGHT ABOVE GROUND MESH PLANE boundary level (adjusted up slightly for security)
+ camera.position.y = Math.max(0.6, camera.position.y);
+
+ const lookTargetDistance = 30;
+ const lookTarget = player.position.clone().add(
+   new THREE.Vector3(0, 3.5 * crouchFactor, -lookTargetDistance)
+     .applyAxisAngle(new THREE.Vector3(1, 0, 0), cameraPitch)
+     .applyAxisAngle(new THREE.Vector3(0, 1, 0), player.rotation.y)
+ );
+ camera.lookAt(lookTarget);
+ 
+ light.position.set(player.position.x + 30, 60, player.position.z + 20);
+ light.target = player;
+}
+
+function updateBullets(){
+ for(let i=bullets.length-1;i>=0;i--){
+  const b = bullets[i];
+  b.position.add(b.velocity);
+
+  if(Math.abs(b.position.x) > 500 || Math.abs(b.position.z) > 500){
+   scene.remove(b);
+   bullets.splice(i,1);
+  }
+ }
+}
+
+function animate(){
+ requestAnimationFrame(animate);
+ if (!menuOpen) {
+  move();
+  updateBullets();
+ }
+ renderer.render(scene,camera);
+}
+
+animate();
+
+window.addEventListener("resize",()=>{
+ camera.aspect = window.innerWidth/window.innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(window.innerWidth,window.innerHeight);
+});
+</script>
+
+</body>
+</html>
